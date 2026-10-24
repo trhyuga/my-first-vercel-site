@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>パスワード受け渡し | ひゅうがのTR-Labo</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5d6675;
+    --line: #d9dde4; --accent: #2457c5; --accent-text: #ffffff;
+    --warn-bg: #fff3e0; --warn: #a14a00; --ok-bg: #e8f5ec; --ok: #1d6b3a;
+    --code-bg: #eef1f6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c; --card: #1d2128; --text: #e6e9ef; --muted: #9aa3b2;
+      --line: #343a45; --accent: #6f9bff; --accent-text: #0d1220;
+      --warn-bg: #3a2a14; --warn: #ffb867; --ok-bg: #16301f; --ok: #7fd59b;
+      --code-bg: #262b34;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+         line-height: 1.6; }
+  main { max-width: 640px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.25rem; margin: 8px 0 4px; }
+  .back { display: inline-block; color: var(--muted); text-decoration: none; font-size: .9rem; padding: 4px 0; }
+  .back:hover { color: var(--accent); }
+  .lead { color: var(--muted); font-size: .9rem; margin: 0 0 16px; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+  .tabs button { flex: 1; padding: 10px; border: 1px solid var(--line); background: var(--card);
+                 color: var(--text); border-radius: 8px; font-size: 1rem; cursor: pointer; }
+  .tabs button[aria-selected="true"] { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  section.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+  label { display: block; font-weight: 600; margin: 12px 0 4px; }
+  label:first-child { margin-top: 0; }
+  input, textarea { width: 100%; padding: 10px; font-size: 1rem; border: 1px solid var(--line);
+                    border-radius: 8px; background: var(--bg); color: var(--text); font-family: inherit; }
+  textarea { min-height: 72px; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: .9rem; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  button.act { padding: 10px 14px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent);
+               color: var(--accent-text); font-size: .95rem; cursor: pointer; }
+  button.sub { padding: 10px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--card);
+               color: var(--text); font-size: .95rem; cursor: pointer; }
+  .share { background: var(--code-bg); border-radius: 8px; padding: 10px; font-family: ui-monospace, Consolas, monospace;
+           font-size: .9rem; word-break: break-all; user-select: all; }
+  .route { font-size: .85rem; color: var(--muted); margin: 4px 0; }
+  .msg { padding: 10px; border-radius: 8px; margin-top: 10px; font-size: .95rem; }
+  .msg.warn { background: var(--warn-bg); color: var(--warn); }
+  .msg.ok { background: var(--ok-bg); color: var(--ok); }
+  .hidden { display: none; }
+  .note { font-size: .85rem; color: var(--muted); }
+  .note li { margin: 2px 0; }
+  .pw { font-family: ui-monospace, Consolas, monospace; font-size: 1.1rem; word-break: break-all; }
+  .pw-wrap { position: relative; }
+  .pw-wrap input { padding-right: 48px; }
+  .eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 40px; height: 40px;
+         border: none; background: transparent; color: var(--muted); cursor: pointer; padding: 8px; }
+  .eye svg { width: 24px; height: 24px; }
+  .opt { font-weight: 400; color: var(--muted); font-size: .85rem; }
+  .info { margin: 0 0 12px; }
+  .info dt { font-size: .85rem; color: var(--muted); }
+  .info dd { margin: 0 0 8px; display: flex; gap: 8px; align-items: center; word-break: break-all; }
+  .info dd span { flex: 1; }
+  .info dd button { flex: none; padding: 4px 10px; font-size: .85rem; }
+</style>
+</head>
+<body>
+<main>
+  <a class="back" href="../">← TR-Labo トップ</a>
+  <h1>パスワード受け渡し</h1>
+  <p class="lead">パスワードを2つの「割り符」に分けて、メールとTeamsで別々に送ります。片方だけでは何も分かりません。この画面は通信をしません。</p>
+
+  <div class="tabs" role="tablist">
+    <button id="tab-send" role="tab" aria-selected="true">送る</button>
+    <button id="tab-recv" role="tab" aria-selected="false">受け取る</button>
+  </div>
+
+  <!-- 送る -->
+  <div id="pane-send">
+    <section class="card">
+      <label for="pw-in">送りたいパスワード</label>
+      <div class="pw-wrap">
+        <input id="pw-in" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button class="eye" id="btn-eye" type="button" aria-label="パスワードを表示する" title="表示／伏せ字">
+          <svg id="eye-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg id="eye-off" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.9 10.9 0 0 1 12 19C5 19 1 12 1 12a20 20 0 0 1 5.06-5.94"/><path d="M9.9 4.24A10 10 0 0 1 12 4c7 0 11 8 11 8a20 20 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+        </button>
+      </div>
+      <label for="memo">用途・何のパスワードか <span class="opt">（任意）</span></label>
+      <input id="memo" type="text" autocomplete="off" placeholder="例：〇〇の管理画面">
+      <label for="url-in">ログインするURL <span class="opt">（任意）</span></label>
+      <input id="url-in" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…">
+      <label for="id-in">ユーザーID／メールアドレス <span class="opt">（任意）</span></label>
+      <input id="id-in" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <p class="note">用途・URL・IDは、何用か分かるようにメールとTeamsの文面にも書かれます（割り符の中にも入ります）。パスワードは文面に出ません。</p>
+      <div class="row">
+        <button class="act" id="btn-split">割り符を作る</button>
+        <button class="sub" id="btn-clear-send">消す</button>
+      </div>
+      <div id="send-msg" class="msg warn hidden"></div>
+    </section>
+
+    <section class="card hidden" id="send-out">
+      <p>照合コード：<strong id="pair-id"></strong>（A・Bの両方に入っています）</p>
+
+      <label>割り符A ── メールで送る</label>
+      <div class="share" id="share-a"></div>
+      <div class="row">
+        <button class="sub" data-copy="mail-text">メール用の文面をコピー</button>
+        <button class="act" id="btn-mailto">メールを作る</button>
+      </div>
+
+      <label>割り符B ── Teamsで送る</label>
+      <div class="share" id="share-b"></div>
+      <div class="row">
+        <button class="sub" data-copy="teams-text">Teams用の文面をコピー</button>
+      </div>
+
+      <ul class="note">
+        <li><strong>AとBは必ず別々の経路で送ってください。</strong>同じメール・同じチャットに両方を貼らないでください。</li>
+        <li>相手が受け取ったら、TeamsのBのメッセージは削除してください。</li>
+        <li>宛先を間違えたときは、そのパスワード自体を変更してください。</li>
+      </ul>
+    </section>
+  </div>
+
+  <!-- 受け取る -->
+  <div id="pane-recv" class="hidden">
+    <section class="card">
+      <label for="in-a">メールで届いた割り符（PW2-A-…）</label>
+      <textarea id="in-a" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <label for="in-b">Teamsで届いた割り符（PW2-B-…）</label>
+      <textarea id="in-b" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <div class="row">
+        <button class="act" id="btn-join">元に戻す</button>
+        <button class="sub" id="btn-clear-recv">消す</button>
+      </div>
+      <div id="recv-msg" class="msg hidden"></div>
+    </section>
+
+    <section class="card hidden" id="recv-out">
+      <dl class="info" id="recv-info"></dl>
+      <label>パスワード</label>
+      <div class="pw" id="pw-out">●●●●●●●●</div>
+      <div class="row">
+        <button class="sub" id="btn-show">表示する</button>
+        <button class="act" id="btn-copy-pw">コピー</button>
+      </div>
+      <p class="note">使い終わったら「消す」を押すか、この画面を閉じてください。何も保存されません。</p>
+    </section>
+  </div>
+</main>
+
+<script>
+(() => {
+  "use strict";
+  // Crockford Base32（0/O・1/I/L の取り違えに強い）
+  const B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  // PW1＝パスワードだけ／PW2＝用途・URL・IDも一緒に入れた形（JSON）。受け取りは両方読める
+  const VERSION = "PW2";
+  const BLOCK = 16; // 平文を16バイト単位に詰めて、長さを隠す
+
+  const $ = (id) => document.getElementById(id);
+
+  function b32encode(bytes) {
+    let bits = 0, value = 0, out = "";
+    for (const b of bytes) {
+      value = (value << 8) | b; bits += 8;
+      while (bits >= 5) { out += B32[(value >>> (bits - 5)) & 31]; bits -= 5; }
+    }
+    if (bits > 0) out += B32[(value << (5 - bits)) & 31];
+    return out;
+  }
+
+  function b32decode(text, byteLen) {
+    const map = { O: "0", I: "1", L: "1" };
+    let bits = 0, value = 0;
+    const out = [];
+    for (let ch of text) {
+      ch = map[ch] || ch;
+      const v = B32.indexOf(ch);
+      if (v < 0) throw new Error("bad char");
+      value = (value << 5) | v; bits += 5;
+      if (bits >= 8) { out.push((value >>> (bits - 8)) & 255); bits -= 8; }
+    }
+    if (out.length < byteLen) throw new Error("short");
+    return new Uint8Array(out.slice(0, byteLen));
+  }
+
+  // FNV-1a 32bit（打ち間違いの検出用。秘密を守るためのものではない）
+  function fnv1a(bytes) {
+    let h = 0x811c9dc5;
+    for (const b of bytes) { h ^= b; h = Math.imul(h, 0x01000193) >>> 0; }
+    return h >>> 0;
+  }
+
+  function randomBytes(n) {
+    const a = new Uint8Array(n);
+    crypto.getRandomValues(a);
+    return a;
+  }
+
+  function group(s) { return s.match(/.{1,4}/g).join("-"); }
+
+  // 平文の形：[長さ(2)][UTF-8本文][乱数の詰め物][検査値(4)]
+  function pack(password) {
+    const body = new TextEncoder().encode(password);
+    if (body.length === 0) throw new Error("empty");
+    if (body.length > 2000) throw new Error("too long");
+    const core = 2 + body.length + 4;
+    const total = Math.max(32, Math.ceil(core / BLOCK) * BLOCK);
+    const buf = randomBytes(total);
+    buf[0] = body.length >> 8; buf[1] = body.length & 255;
+    buf.set(body, 2);
+    const h = fnv1a(buf.subarray(0, total - 4));
+    buf[total - 4] = h >>> 24; buf[total - 3] = (h >>> 16) & 255;
+    buf[total - 2] = (h >>> 8) & 255; buf[total - 1] = h & 255;
+    return buf;
+  }
+
+  function unpack(buf) {
+    const total = buf.length;
+    const h = fnv1a(buf.subarray(0, total - 4));
+    const got = ((buf[total - 4] << 24) | (buf[total - 3] << 16) | (buf[total - 2] << 8) | buf[total - 1]) >>> 0;
+    if (h !== got) return null;
+    const len = (buf[0] << 8) | buf[1];
+    if (len === 0 || 2 + len + 4 > total) return null;
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf.subarray(2, 2 + len));
+  }
+
+  // rec = { p: パスワード, n: 用途, u: URL, i: ID }（p 以外は空なら入れない）
+  function makeShares(rec) {
+    const plain = pack(JSON.stringify(rec));
+    const a = randomBytes(plain.length);
+    const b = plain.map((x, i) => x ^ a[i]);
+    const id = b32encode(randomBytes(3)).slice(0, 4);
+    const fmt = (label, bytes) =>
+      `${VERSION}-${label}-${id}-${bytes.length}-${group(b32encode(bytes))}`;
+    return { id, a: fmt("A", a), b: fmt("B", b) };
+  }
+
+  function parseShare(text) {
+    const s = text.toUpperCase().replace(/\s+/g, "");
+    const m = s.match(/PW([12])-([AB])-([0-9A-Z]{4})-(\d{2,4})-([0-9A-Z-]+)/);
+    if (!m) return null;
+    const len = parseInt(m[4], 10);
+    try {
+      return { ver: m[1], label: m[2], id: m[3], bytes: b32decode(m[5].replace(/-/g, ""), len) };
+    } catch (e) { return null; }
+  }
+
+  // 割り符2つを重ねて rec に戻す。失敗は null
+  function joinShares(p, q) {
+    const plain = p.bytes.map((x, i) => x ^ q.bytes[i]);
+    let text = null;
+    try { text = unpack(plain); } catch (e) { text = null; }
+    if (text === null) return null;
+    if (p.ver === "1") return { p: text };
+    try {
+      const rec = JSON.parse(text);
+      return typeof rec.p === "string" ? rec : null;
+    } catch (e) { return null; }
+  }
+
+  // ---- 画面 ----
+  let shares = null, recovered = null, shown = false;
+
+  function show(el, on) { el.classList.toggle("hidden", !on); }
+  function msg(el, text, kind) {
+    el.textContent = text; el.className = "msg " + kind; show(el, !!text);
+  }
+
+  function selectTab(send) {
+    $("tab-send").setAttribute("aria-selected", String(send));
+    $("tab-recv").setAttribute("aria-selected", String(!send));
+    show($("pane-send"), send); show($("pane-recv"), !send);
+  }
+  $("tab-send").onclick = () => selectTab(true);
+  $("tab-recv").onclick = () => selectTab(false);
+
+  // 何用か分かるように、用途・URL・IDは文面にも平文で書く（パスワードだけは書かない）
+  let meta = {};
+  function metaLines() {
+    return [["用途", meta.n], ["URL", meta.u], ["ユーザーID／メールアドレス", meta.i]]
+      .filter(([, v]) => v).map(([k, v]) => `${k}：${v}\n`).join("");
+  }
+  // 公開URLで開いているときだけ、受け取り画面のURLを文面に添える（file:// のときは書かない）
+  const TOOL_URL = /^https?:$/.test(location.protocol) ? location.origin + location.pathname : "";
+  function mailText() {
+    return `パスワードの割り符Aを送ります（もう片方はTeamsで届きます）。\n${metaLines()}照合コード：${shares.id}\n\n${shares.a}\n\n「パスワード受け渡し」の画面${TOOL_URL ? `（${TOOL_URL}）` : ""}の「受け取る」に、AとBを貼り付けると元に戻ります。`;
+  }
+  function teamsText() {
+    return `パスワードの割り符Bです（Aはメールで送りました）。\n${metaLines()}照合コード：${shares.id}\n${shares.b}\n受け取ったら、このメッセージは削除してください。`;
+  }
+
+  function setEye(visible) {
+    $("pw-in").type = visible ? "text" : "password";
+    show($("eye-open"), !visible); show($("eye-off"), visible);
+    $("btn-eye").setAttribute("aria-label", visible ? "パスワードを伏せ字にする" : "パスワードを表示する");
+  }
+  $("btn-eye").onclick = () => setEye($("pw-in").type === "password");
+
+  const SEND_FIELDS = ["pw-in", "memo", "url-in", "id-in"];
+
+  $("btn-split").onclick = () => {
+    const pw = $("pw-in").value;
+    if (!pw) { msg($("send-msg"), "パスワードを入力してください。", "warn"); return; }
+    const rec = { p: pw };
+    const n = $("memo").value.trim(), u = $("url-in").value.trim(), i = $("id-in").value.trim();
+    if (n) rec.n = n;
+    if (u) rec.u = u;
+    if (i) rec.i = i;
+    try {
+      shares = makeShares(rec);
+    } catch (e) {
+      msg($("send-msg"), "入力が長すぎます。", "warn");
+      return;
+    }
+    meta = { n, u, i };
+    msg($("send-msg"), "", "warn");
+    SEND_FIELDS.forEach((f) => { $(f).value = ""; });
+    setEye(false);
+    $("pair-id").textContent = shares.id;
+    $("share-a").textContent = shares.a;
+    $("share-b").textContent = shares.b;
+    show($("send-out"), true);
+  };
+
+  $("btn-clear-send").onclick = () => {
+    shares = null; meta = {};
+    SEND_FIELDS.forEach((f) => { $(f).value = ""; });
+    setEye(false);
+    $("share-a").textContent = ""; $("share-b").textContent = "";
+    show($("send-out"), false); msg($("send-msg"), "", "warn");
+  };
+
+  async function copy(text, btn) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (e) {
+      const t = document.createElement("textarea");
+      t.value = text; document.body.appendChild(t); t.select();
+      document.execCommand("copy"); t.remove();
+    }
+    const old = btn.textContent; btn.textContent = "コピーしました";
+    setTimeout(() => { btn.textContent = old; }, 1500);
+  }
+
+  document.querySelectorAll("[data-copy]").forEach((btn) => {
+    btn.onclick = () => {
+      if (!shares) return;
+      copy(btn.dataset.copy === "mail-text" ? mailText() : teamsText(), btn);
+    };
+  });
+
+  $("btn-mailto").onclick = () => {
+    if (!shares) return;
+    const subject = `パスワードの割り符A${meta.n ? "：" + meta.n : ""}（照合コード ${shares.id}）`;
+    location.href = "mailto:?subject=" + encodeURIComponent(subject) + "&body=" + encodeURIComponent(mailText());
+  };
+
+  $("btn-join").onclick = () => {
+    show($("recv-out"), false); recovered = null;
+    const p = parseShare($("in-a").value), q = parseShare($("in-b").value);
+    const out = $("recv-msg");
+    if (!p || !q) {
+      msg(out, `${!p ? "メールの割り符" : "Teamsの割り符"}が読み取れません。PW2- から最後まで、全部貼り付けてください。`, "warn");
+      return;
+    }
+    if (p.label === q.label) { msg(out, `2つとも割り符${p.label}です。AとBを1つずつ貼ってください。`, "warn"); return; }
+    if (p.id !== q.id) { msg(out, `照合コードが違います（${p.id} と ${q.id}）。別々の件の割り符が混ざっています。`, "warn"); return; }
+    if (p.ver !== q.ver || p.bytes.length !== q.bytes.length) { msg(out, "割り符の長さが合いません。途中が欠けていないか確認してください。", "warn"); return; }
+    const rec = joinShares(p, q);
+    if (rec === null) { msg(out, "元に戻せませんでした。どちらかの割り符に打ち間違い・欠けがあります。", "warn"); return; }
+    recovered = rec.p; shown = false;
+    renderInfo(rec);
+    $("pw-out").textContent = "●●●●●●●●"; $("btn-show").textContent = "表示する";
+    msg(out, `照合コード ${p.id}：元に戻せました。`, "ok");
+    show($("recv-out"), true);
+  };
+
+  // 用途・URL・IDの表示（textContent だけを使い、HTMLとしては解釈しない）
+  function renderInfo(rec) {
+    const dl = $("recv-info");
+    dl.replaceChildren();
+    [["用途", rec.n], ["URL", rec.u], ["ユーザーID／メールアドレス", rec.i]].forEach(([name, val]) => {
+      if (!val) return;
+      const dt = document.createElement("dt"); dt.textContent = name;
+      const dd = document.createElement("dd");
+      const span = document.createElement("span"); span.textContent = val;
+      const btn = document.createElement("button"); btn.className = "sub"; btn.textContent = "コピー";
+      btn.onclick = () => copy(val, btn);
+      dd.append(span, btn);
+      dl.append(dt, dd);
+    });
+    show(dl, dl.children.length > 0);
+  }
+
+  $("btn-show").onclick = () => {
+    if (recovered === null) return;
+    shown = !shown;
+    $("pw-out").textContent = shown ? recovered : "●●●●●●●●";
+    $("btn-show").textContent = shown ? "隠す" : "表示する";
+  };
+  $("btn-copy-pw").onclick = (ev) => { if (recovered !== null) copy(recovered, ev.target); };
+
+  $("btn-clear-recv").onclick = () => {
+    recovered = null; shown = false;
+    $("in-a").value = ""; $("in-b").value = "";
+    $("recv-info").replaceChildren();
+    $("pw-out").textContent = "●●●●●●●●";
+    show($("recv-out"), false); msg($("recv-msg"), "", "ok");
+  };
+
+  // 検証用（画面からは使わない）
+  window.__pwshare = { makeShares, parseShare, joinShares, pack, unpack };
+})();
+</script>
+</body>
+</html>
