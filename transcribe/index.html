@@ -177,7 +177,8 @@
         </div>
         <div class="hint">
           PC の Chrome / Edge は変換ボタンを押すと保存ダイアログが出て、ファイル名と保存場所を指定できます。<br>
-          iPhone / iPad は変換後に「📤 共有して保存」をタップ → 「ファイルに保存」で保存先を選べます。
+          iPhone / iPad は変換後に「📤 共有して保存」をタップ → 「ファイルに保存」で保存先を選べます。<br>
+          WAV 以外 (m4a / aac / ogg / flac 等) は変換エンジンを使います。初回だけ読み込みに少し時間がかかり、以降はキャッシュされます。
         </div>
       </div>
     </div>
@@ -223,7 +224,8 @@
    *   4. UI ユーティリティ — toast / setProgress
    *   5. フォーマッタ — fmtBytes / fmtHMS / baseName / escapeHtml
    *   6. ファイル保存ヘルパー — triggerDownload / saveBlobAs / shareBlob
-   *   7. 音声デコード — decodeFallback / bufferToMono (非 WAV 用)
+   *   7. 音声デコード — decodeFallback / bufferToMono (短い非 WAV のフォールバック用)
+ *   7.5 変換エンジン経路 — probeDuration / loadEngine / placeInput / convertWithEngine
    *   8. WAV パーサ  — parseWavHeader / pcmBytesToMonoFloat32
    *   9. MP3 エンコーダ — ensureLamejs / encodeMP3 / processWavToMp3
    *  10. UI 状態   — setFile / setBusy / showError / show*Result
@@ -237,6 +239,13 @@
    *     - showSaveFilePicker で取得した writable.write (Chrome/Edge desktop)
    *     - メモリに溜めて最後に Blob 化 (iPhone Safari / Firefox 等)
    *   どちらも MP3 を一度にメモリに乗せないので、長尺 WAV も安全。
+ *
+ * 非 WAV (m4a / aac / ogg / flac 等) の扱い:
+ *   以前は decodeAudioData で音声全体を float32 PCM に展開していたため、
+ *   1時間の音声で AudioBuffer 1.2GB + モノラル配列 0.6GB ≒ 1.8GB を要求し、
+ *   iPhone ではタブごと落ちていた。現在は同梱の ffmpeg (単一スレッド版) に渡し、
+ *   入力は WORKERFS でマウントして必要分だけ読み、PCM はエンジン内部で
+ *   フレーム単位に処理される。メモリに載るのは出力 MP3 だけ。
    */
   (function () {
     'use strict';
@@ -261,6 +270,22 @@
       'https://cdn.jsdelivr.net/gh/zhuker/lamejs@master/lame.min.js',
     ];
 
+    // --- 非 WAV 用の変換エンジン (ffmpeg.wasm 単一スレッド版・サイト同梱) ---
+    // MOV→MP4 ツールと同じファイルを共有しているので、どちらかで一度読めばキャッシュが効く。
+    const FFMPEG_MODULE = '../vendor/ffmpeg/index.js';
+    const FFMPEG_CORE   = new URL('../vendor/core/ffmpeg-core.js',  document.baseURI).href;
+    const FFMPEG_WASM   = new URL('../vendor/core/ffmpeg-core.wasm', document.baseURI).href;
+    const MB            = 1024 * 1024;
+    // WORKERFS マウントは遅いので、大きい入力のときだけ使う (小さい入力は writeFile が速い)
+    const MOUNT_MIN_BYTES = 32 * MB;
+    const ENGINE_MOUNT_DIR = '/mnt';
+    const MP3_CHUNK_BYTES  = 4 * MB;   // 出力を既存の保存パイプラインへ小分けに渡す単位
+    // libmp3lame が受け付けるサンプルレート。これ以外 (96kHz 等) は自動で近い値に変換させる。
+    const MP3_RATES = '8000|11025|12000|16000|22050|24000|32000|44100|48000';
+    // decodeAudioData は音声全体を float32 PCM に展開するため、長い音声では数百MB〜GB になる。
+    // エンジンが使えなかったときのフォールバックは、この見積りを超えたら実行しない。
+    const FALLBACK_MAX_DECODED_BYTES = 250 * MB;
+
     // ===== 2. DOM 参照 =====
     const $ = (id) => document.getElementById(id);
     const dz         = $('dz');
@@ -281,6 +306,7 @@
 
     // ===== 3. 状態 =====
     let currentFile = null;
+    let currentDur  = 0;      // <audio> から読んだ長さ(秒)。0 は不明。
     let mp3Blob     = null;
     let mp3Name     = '';
     let busy        = false;
@@ -437,6 +463,124 @@
       }
       if (nCh > 1) for (let i = 0; i < n; i++) mono[i] /= nCh;
       return mono;
+    }
+
+    // ===== 7.5 変換エンジン経路 (非 WAV) =====
+    /**
+     * 音声の長さだけを <audio> のメタデータから取得する。
+     * デコードは走らないので、長い音声でもメモリを食わない。
+     * @returns {Promise<number>} 秒。読めなければ 0。
+     */
+    function probeDuration(file) {
+      return new Promise((resolve) => {
+        const url = URL.createObjectURL(file);
+        const a = document.createElement('audio');
+        a.preload = 'metadata';
+        let done = false;
+        const finish = (sec) => {
+          if (done) return;
+          done = true;
+          URL.revokeObjectURL(url);
+          resolve(sec);
+        };
+        a.onloadedmetadata = () => finish(isFinite(a.duration) ? a.duration : 0);
+        a.onerror = () => finish(0);          // ブラウザが対応しない形式
+        setTimeout(() => finish(0), 5000);    // 保険
+        a.src = url;
+      });
+    }
+
+    /** decodeAudioData 経路に進んでよい長さか (展開後の PCM の見積りで判断) */
+    function canUseAudioContextFallback(durationSec) {
+      if (!durationSec) return false;         // 長さ不明なら安全側に倒して使わない
+      // ステレオ float32 の AudioBuffer + モノラル Float32Array ぶん
+      const estimated = durationSec * 48000 * 4 * 3;
+      return estimated < FALLBACK_MAX_DECODED_BYTES;
+    }
+
+    /** ロード済み ffmpeg インスタンスを 1 つ作って返す (使い終わったら terminate) */
+    async function loadEngine(setStatus) {
+      setStatus(4, '変換エンジンを準備中…（初回のみ読み込み・以降はキャッシュ）');
+      const { FFmpeg } = await import(FFMPEG_MODULE);
+      const ff = new FFmpeg();
+      try {
+        await ff.load({ coreURL: FFMPEG_CORE, wasmURL: FFMPEG_WASM });
+      } catch (e) {
+        try { ff.terminate(); } catch (_) {}
+        throw new Error('変換エンジンを読み込めませんでした: ' + (e && e.message || e));
+      }
+      return ff;
+    }
+
+    /**
+     * 入力を ffmpeg から読める場所に用意してパスを返す。
+     * 大きいファイルは WORKERFS でマウントし、必要な部分だけ遅延読み込みさせる
+     * (ファイル全体をメモリに載せないため、長い m4a でもメモリが膨らまない)。
+     */
+    async function placeInput(ff, file, inName) {
+      if (file.size >= MOUNT_MIN_BYTES) {
+        try {
+          // WORKERFS はノード名に file.name を使うので ASCII 名に包み直す。
+          // File を Blob 参照で包むだけなので中身は読み込まれない。
+          const wrapped = new File([file], inName, { type: file.type || 'audio/mpeg' });
+          await ff.createDir(ENGINE_MOUNT_DIR);
+          const ok = await ff.mount('WORKERFS', { files: [wrapped] }, ENGINE_MOUNT_DIR);
+          if (ok !== false) return ENGINE_MOUNT_DIR + '/' + inName;
+        } catch (e) {
+          console.warn('WORKERFS mount failed, falling back to writeFile:', e);
+        }
+      }
+      await ff.writeFile(inName, new Uint8Array(await file.arrayBuffer()));
+      return inName;
+    }
+
+    /** 元ファイルの拡張子 (ASCII のみ)。ffmpeg の形式推定に効く。 */
+    function engineExt(name) {
+      const m = /\.([A-Za-z0-9]{1,5})$/.exec(name);
+      return m ? '.' + m[1].toLowerCase() : '.bin';
+    }
+
+    /**
+     * 非 WAV をエンジンで MP3 に変換し、出力を onChunk へ小分けに渡す。
+     * メモリに載るのは出力の MP3 だけ (1時間 128kbps で約 28MB)。
+     */
+    async function convertWithEngine(file, kbps, durationSec, onChunk, setStatus) {
+      const ff = await loadEngine(setStatus);
+      let u8 = null;
+      try {
+        setStatus(8, '音声を読み込み中…');
+        const inPath = await placeInput(ff, file, 'input' + engineExt(file.name));
+        const out = 'output.mp3';
+        const onProg = ({ progress }) => {
+          if (progress >= 0 && progress <= 1) {
+            const pos = durationSec ? ` (${fmtHMS(progress * durationSec)} / ${fmtHMS(durationSec)})` : '';
+            setStatus(10 + progress * 85, `MP3に変換中…${pos}`);
+          }
+        };
+        ff.on('progress', onProg);
+        // -vn: m4a に入っているジャケット画像を落とす
+        // -ac 1: 従来どおりモノラル出力
+        // aformat: libmp3lame が扱えないサンプルレート (96kHz 等) を自動で寄せる
+        const code = await ff.exec([
+          '-i', inPath, '-vn', '-ac', '1',
+          '-af', 'aformat=sample_rates=' + MP3_RATES,
+          '-c:a', 'libmp3lame', '-b:a', kbps + 'k',
+          out,
+        ]);
+        ff.off('progress', onProg);
+        if (code !== 0) throw new Error('変換に失敗しました (code ' + code + ')');
+        const data = await ff.readFile(out);
+        u8 = data instanceof Uint8Array ? data : new Uint8Array(data);
+        if (!u8.length) throw new Error('出力が空でした');
+      } finally {
+        try { ff.terminate(); } catch (_) {}   // wasm のメモリを解放
+      }
+      // 既存の保存パイプライン (ディスク書き出し / メモリ蓄積) に合わせて小分けに渡す
+      setStatus(96, '書き出し中…');
+      for (let i = 0; i < u8.length; i += MP3_CHUNK_BYTES) {
+        await onChunk(u8.subarray(i, Math.min(i + MP3_CHUNK_BYTES, u8.length)));
+      }
+      u8 = null;
     }
 
     // ===== 8. WAV パーサ =====
@@ -655,6 +799,18 @@
       progress.classList.add('hidden');
       pbar.style.width = '0%';
       removeError();
+
+      // 長さを裏で取得 (デコードはしない)。表示に足しつつ、
+      // 内蔵デコーダに退避してよいかの判断にも使う。
+      currentDur = 0;
+      probeDuration(file).then((sec) => {
+        if (currentFile !== file) return;   // その間に別ファイルが選ばれていたら破棄
+        currentDur = sec;
+        if (sec) {
+          filemeta.innerHTML =
+            `🎵 <b>${escapeHtml(file.name)}</b> — ${fmtBytes(file.size)} ・ ${fmtHMS(sec)}`;
+        }
+      });
     }
 
     function setBusy(isBusy) {
@@ -726,7 +882,8 @@
 
     /**
      * ファイル → MP3 バイト列を onChunk で吐き出す。
-     * WAV はストリーミング、それ以外は AudioContext で一括デコード後にエンコード。
+     * WAV は lamejs でストリーミング、それ以外は同梱の変換エンジン (ffmpeg) で変換する。
+     * どちらも音声全体を PCM でメモリに載せないので、長尺でもメモリが膨らまない。
      */
     async function convertFileToMp3(file, kbps, onChunk, setStatus) {
       setStatus(2, '音声を確認中…');
@@ -746,11 +903,30 @@
         return;
       }
 
-      // 非 WAV: 一括デコード → MP3 エンコード
+      // 非 WAV (m4a / aac / ogg / flac 等): 変換エンジンで逐次変換する。
+      // ブラウザの decodeAudioData は音声全体を float32 PCM に展開するため、
+      // 1時間の音声で 1.8GB 前後になり iPhone ではタブごと落ちていた。
+      if (currentDur) maybeShowLongWarning(currentDur);
+      try {
+        await convertWithEngine(file, kbps, currentDur, onChunk, setStatus);
+        return;
+      } catch (engineErr) {
+        console.warn('engine path failed:', engineErr);
+        if (!canUseAudioContextFallback(currentDur)) {
+          // ここで decodeAudioData に進むとメモリ不足でタブが落ちるため、理由を出して終わる
+          throw new Error(
+            (engineErr && engineErr.message ? engineErr.message + ' / ' : '') +
+            'この長さの音声はブラウザ内蔵のデコーダでは変換できません' +
+            '（メモリ不足でページが落ちます）。通信状態を確認して、' +
+            'ページを再読み込みしてからもう一度お試しください。');
+        }
+        toast('内蔵デコーダで変換します');
+      }
+
+      // フォールバック: 短い音声のみ (長いものは上で弾いている)
       setStatus(5, '音声をデコード中…');
       let audioBuffer = await decodeFallback(file);
       const durLabel = fmtHMS(audioBuffer.duration);
-      maybeShowLongWarning(audioBuffer.duration);
       const sr = audioBuffer.sampleRate;
 
       setStatus(20, `前処理中… (長さ ${durLabel})`);

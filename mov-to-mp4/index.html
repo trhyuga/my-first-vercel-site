@@ -219,7 +219,7 @@
 
   <!-- ffmpeg.wasm 0.12 (single-thread) — リポジトリ同梱で same-origin 配信 -->
   <script type="module">
-  import { FFmpeg } from './vendor/ffmpeg/index.js';
+  import { FFmpeg } from '../vendor/ffmpeg/index.js';
   /*
    * MOV→MP4 変換ツール — 全処理ブラウザ内で完結
    *
@@ -261,8 +261,8 @@
 
     // ===== 1. 設定値 =====
     // 変換エンジン (0.12 単一スレッド) は同梱ファイルを same-origin で読む。
-    const CORE_URL = new URL('./vendor/core/ffmpeg-core.js',  document.baseURI).href;
-    const WASM_URL = new URL('./vendor/core/ffmpeg-core.wasm', document.baseURI).href;
+    const CORE_URL = new URL('../vendor/core/ffmpeg-core.js',  document.baseURI).href;
+    const WASM_URL = new URL('../vendor/core/ffmpeg-core.wasm', document.baseURI).href;
     const MP4_MIME            = 'video/mp4';
     const MP4_PICKER_TYPE     = { description: 'MP4 動画', accept: { [MP4_MIME]: ['.mp4'] } };
     const TOAST_DURATION_MS   = 2400;
