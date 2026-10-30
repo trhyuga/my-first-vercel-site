@@ -294,7 +294,7 @@
     // wasm/JS のメモリ不足を表すメッセージ（コーデック非対応などの通常エラーと区別する）
     const MEM_ERROR_RE = /out of memory|memory access|enlarge memory|allocation failed|oom/i;
     const MEM_ADVICE =
-      'メモリが足りませんでした。「再エンコード」に切り替えて画質を 720p にすると、' +
+      'メモリが足りませんでした。「再エンコード」＋画質 720p で試すと、' +
       '容量が小さくなるので変換できます。他のタブを閉じてから試すのも有効です。';
 
     // ===== 2. DOM 参照 =====
@@ -653,6 +653,19 @@
       if (!currentFile) { sizeWarn.style.display = 'none'; return; }
       const size = currentFile.size;
       const copyMode = modeSelect.value !== 'encode';
+      const maxSide = parseInt(scaleSelect.value, 10) || 0;
+
+      // 再エンコードでも画質「元のまま」だと出力が小さくなる保証がないので、
+      // コピーと同じ 2GB の壁に当たりうる。縮小すれば確実に収まる。
+      if (!copyMode && !maxSide && size > COPY_HARD_LIMIT) {
+        sizeWarn.className = 'alert err';
+        sizeWarn.innerHTML =
+          `⚠️ この動画 (${fmtBytes(size)}) を<b>画質「元のまま」で再エンコードすると失敗する可能性が高い</b>です。` +
+          'ブラウザの変換エンジンは合計 2GB までしか扱えず、元のままでは出力が小さくなる保証がありません。<br>' +
+          '<b>画質を 720p（または 1080p）に下げてください。</b>容量が大幅に小さくなるので変換できます。';
+        sizeWarn.style.display = '';
+        return;
+      }
 
       if (copyMode && size > COPY_HARD_LIMIT) {
         sizeWarn.className = 'alert err';
@@ -804,8 +817,9 @@
         if (f) setFile(f);
       });
 
-      // 変換方法を変えると「大きすぎる」判定も変わるので警告を出し直す
+      // 変換方法と画質はどちらも「大きすぎる」判定を変えるので警告を出し直す
       modeSelect.addEventListener('change', updateSizeWarning);
+      scaleSelect.addEventListener('change', updateSizeWarning);
 
       runBtn.addEventListener('click', run);
       saveBtn.addEventListener('click', saveResult);

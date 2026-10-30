@@ -225,7 +225,7 @@
    *   5. フォーマッタ — fmtBytes / fmtHMS / baseName / escapeHtml
    *   6. ファイル保存ヘルパー — triggerDownload / saveBlobAs / shareBlob
    *   7. 音声デコード — decodeFallback / bufferToMono (短い非 WAV のフォールバック用)
- *   7.5 変換エンジン経路 — probeDuration / loadEngine / placeInput / convertWithEngine
+ *   7.5 変換エンジン経路 — probeDuration / loadEngine / placeInput / encodeWithEngine
    *   8. WAV パーサ  — parseWavHeader / pcmBytesToMonoFloat32
    *   9. MP3 エンコーダ — ensureLamejs / encodeMP3 / processWavToMp3
    *  10. UI 状態   — setFile / setBusy / showError / show*Result
@@ -307,6 +307,7 @@
     // ===== 3. 状態 =====
     let currentFile = null;
     let currentDur  = 0;      // <audio> から読んだ長さ(秒)。0 は不明。
+    let durProbed   = false;  // 長さの取得を試し終えたか (読めない形式での再試行待ちを防ぐ)
     let mp3Blob     = null;
     let mp3Name     = '';
     let busy        = false;
@@ -541,10 +542,15 @@
     }
 
     /**
-     * 非 WAV をエンジンで MP3 に変換し、出力を onChunk へ小分けに渡す。
+     * 非 WAV をエンジンで MP3 に変換して、その MP3 バイト列を返す。
      * メモリに載るのは出力の MP3 だけ (1時間 128kbps で約 28MB)。
+     *
+     * 書き出し (onChunk) はあえてここでは行わない。呼び出し側がこの関数を
+     * try/catch で囲んで内蔵デコーダへ退避するため、ここで書き出してしまうと
+     * 「書きかけの MP3 の後ろにもう 1 本 MP3 が足される」壊れた出力になりうる。
+     * @returns {Promise<Uint8Array>}
      */
-    async function convertWithEngine(file, kbps, durationSec, onChunk, setStatus) {
+    async function encodeWithEngine(file, kbps, durationSec, setStatus) {
       const ff = await loadEngine(setStatus);
       let u8 = null;
       try {
@@ -575,12 +581,7 @@
       } finally {
         try { ff.terminate(); } catch (_) {}   // wasm のメモリを解放
       }
-      // 既存の保存パイプライン (ディスク書き出し / メモリ蓄積) に合わせて小分けに渡す
-      setStatus(96, '書き出し中…');
-      for (let i = 0; i < u8.length; i += MP3_CHUNK_BYTES) {
-        await onChunk(u8.subarray(i, Math.min(i + MP3_CHUNK_BYTES, u8.length)));
-      }
-      u8 = null;
+      return u8;
     }
 
     // ===== 8. WAV パーサ =====
@@ -803,9 +804,11 @@
       // 長さを裏で取得 (デコードはしない)。表示に足しつつ、
       // 内蔵デコーダに退避してよいかの判断にも使う。
       currentDur = 0;
+      durProbed = false;
       probeDuration(file).then((sec) => {
         if (currentFile !== file) return;   // その間に別ファイルが選ばれていたら破棄
         currentDur = sec;
+        durProbed = true;
         if (sec) {
           filemeta.innerHTML =
             `🎵 <b>${escapeHtml(file.name)}</b> — ${fmtBytes(file.size)} ・ ${fmtHMS(sec)}`;
@@ -906,21 +909,39 @@
       // 非 WAV (m4a / aac / ogg / flac 等): 変換エンジンで逐次変換する。
       // ブラウザの decodeAudioData は音声全体を float32 PCM に展開するため、
       // 1時間の音声で 1.8GB 前後になり iPhone ではタブごと落ちていた。
-      if (currentDur) maybeShowLongWarning(currentDur);
+      // 長さは進捗表示だけでなく「内蔵デコーダに退避してよいか」の判断にも使う。
+      // 選択直後にボタンを押されると取得が終わっていないことがあり、0 のまま判断すると
+      // 短い音声でも退避できず不要に失敗するため、未取得ならここで待って確定させる。
+      // 取得を試して読めなかった形式は 0 のまま進める (再試行してもまた待つだけ)。
+      const durSec = currentDur || (durProbed ? 0 : await probeDuration(file));
+      if (durSec) maybeShowLongWarning(durSec);
+
+      let engineBytes = null;
       try {
-        await convertWithEngine(file, kbps, currentDur, onChunk, setStatus);
-        return;
+        engineBytes = await encodeWithEngine(file, kbps, durSec, setStatus);
       } catch (engineErr) {
         console.warn('engine path failed:', engineErr);
-        if (!canUseAudioContextFallback(currentDur)) {
-          // ここで decodeAudioData に進むとメモリ不足でタブが落ちるため、理由を出して終わる
-          throw new Error(
-            (engineErr && engineErr.message ? engineErr.message + ' / ' : '') +
-            'この長さの音声はブラウザ内蔵のデコーダでは変換できません' +
-            '（メモリ不足でページが落ちます）。通信状態を確認して、' +
-            'ページを再読み込みしてからもう一度お試しください。');
+        const detail = (engineErr && engineErr.message) ? engineErr.message : String(engineErr);
+        if (!canUseAudioContextFallback(durSec)) {
+          // decodeAudioData は音声全体を PCM に展開するため、長い音声だとタブごと落ちる。
+          // 落とす代わりに状況を説明して終わる。
+          throw new Error(durSec
+            ? `${detail} / この長さ (${fmtHMS(durSec)}) をブラウザ内蔵のデコーダで変換すると`
+              + 'メモリ不足でページが落ちるため中止しました。'
+              + 'ページを再読み込みしてもう一度お試しください。'
+            : `${detail} / この音声はブラウザ内蔵のデコーダでも扱えませんでした。`
+              + 'ページを再読み込みしてもう一度お試しください。');
         }
         toast('内蔵デコーダで変換します');
+      }
+
+      // 書き出しはフォールバック判定の外で行う (上のコメント参照)
+      if (engineBytes) {
+        setStatus(96, '書き出し中…');
+        for (let i = 0; i < engineBytes.length; i += MP3_CHUNK_BYTES) {
+          await onChunk(engineBytes.subarray(i, Math.min(i + MP3_CHUNK_BYTES, engineBytes.length)));
+        }
+        return;
       }
 
       // フォールバック: 短い音声のみ (長いものは上で弾いている)
