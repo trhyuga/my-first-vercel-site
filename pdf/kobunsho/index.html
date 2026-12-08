@@ -229,13 +229,31 @@
   <!-- JSZip — ZIP 解凍用 / html2pdf — 自動ダウンロード時の PDF 生成 -->
   <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js"></script>
-  <!-- XSLT ポリフィル: Chrome 158+ で XSLTProcessor が削除されたため、無い場合だけ読み込んで補う -->
-  <script>window.xsltUsePolyfillOnlyIfNeeded = true; window.xsltDontAutoloadXmlDocs = true;</script>
-  <script src="../../vendor/xslt-polyfill/xslt-polyfill.min.js"></script>
+  <!-- XSLT ポリフィル: Chrome 158+ で XSLTProcessor が削除されたため、無い場合だけ遅延読み込みして補う -->
   <script>
-    // XSLTProcessor を使う前に呼ぶ。ポリフィル (WASM) の準備完了を待つ。ネイティブ対応ブラウザでは何もしない。
-    async function ensureXslt() {
-      if (typeof window.xsltPolyfillReady === 'function') await window.xsltPolyfillReady();
+    // XSLTProcessor を使う前に await する。ネイティブ対応ブラウザでは何も読み込まない。
+    // 未対応なら vendor 同梱のポリフィル (WASM, 約1.4MB) を初回だけ読み込み、準備完了を待つ。
+    let xsltReadyPromise = null;
+    function ensureXslt() {
+      if (typeof window.XSLTProcessor !== 'undefined') return Promise.resolve();
+      if (xsltReadyPromise) return xsltReadyPromise;
+      xsltReadyPromise = (async () => {
+        window.xsltUsePolyfillOnlyIfNeeded = true;
+        window.xsltDontAutoloadXmlDocs = true;
+        await new Promise((resolve, reject) => {
+          const s = document.createElement('script');
+          s.src = '../../vendor/xslt-polyfill/xslt-polyfill.min.js';
+          s.onload = resolve;
+          s.onerror = () => reject(new Error('script load failed'));
+          document.head.appendChild(s);
+        });
+        if (typeof window.xsltPolyfillReady === 'function') await window.xsltPolyfillReady();
+        if (typeof window.XSLTProcessor === 'undefined') throw new Error('polyfill not installed');
+      })().catch(e => {
+        xsltReadyPromise = null; // 次回また試せるように
+        throw new Error('XSLT エンジンの読み込みに失敗しました。ページを再読み込みして、もう一度お試しください (' + (e && e.message || e) + ')');
+      });
+      return xsltReadyPromise;
     }
   </script>
   <script src="../shared.js"></script>
@@ -373,8 +391,11 @@
       refreshUI();
     });
 
-    document.getElementById('printBtn').addEventListener('click', () => {
-      printActiveDocument();
+    let printBusy = false;
+    document.getElementById('printBtn').addEventListener('click', async () => {
+      if (printBusy) return; // 初回 (ポリフィル読み込み中) の二重クリック対策
+      printBusy = true;
+      try { await printActiveDocument(); } finally { printBusy = false; }
     });
 
     // 印刷時は親ページの @media print と layout 干渉を完全に避けるため、
@@ -975,7 +996,11 @@
       });
     }
 
+    // renderPreview は XSLT エンジン待ちで非同期になるため、古い描画結果が後から
+    // 追加されないよう世代番号で破棄する (タブ切替・自動DLモード切替の競合対策)。
+    let renderSeq = 0;
     function renderPreview() {
+      const mySeq = ++renderSeq;
       previewPane.innerHTML = '';
       const xmls = files.filter(f => f.kind === 'xml');
       if (xmls.length === 0) {
@@ -995,9 +1020,12 @@
         return;
       }
       ensureXslt().then(() => {
+        if (mySeq !== renderSeq) return;
         const host = applyXslt(xmlEntry.text, xslEntry.text);
+        previewPane.innerHTML = '';
         previewPane.appendChild(host);
       }).catch(e => {
+        if (mySeq !== renderSeq) return;
         previewPane.innerHTML = `<div class="empty-state" style="color:#b91c1c;">変換失敗: ${escapeHtml(e.message || String(e))}</div>`;
       });
     }
@@ -1012,6 +1040,7 @@
       document.getElementById('printBtn').disabled = (xmls.length === 0);
       renderFileList();
       if (isAuto) {
+        renderSeq++; // 保留中のプレビュー描画を破棄
         docTabs.innerHTML = '';
         previewPane.innerHTML = '';
       } else {

@@ -389,13 +389,31 @@
   <script>window.docxPreview = window.docx;</script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.min.js"></script>
-  <!-- XSLT ポリフィル: Chrome 158+ で XSLTProcessor が削除されたため、無い場合だけ読み込んで補う -->
-  <script>window.xsltUsePolyfillOnlyIfNeeded = true; window.xsltDontAutoloadXmlDocs = true;</script>
-  <script src="../../vendor/xslt-polyfill/xslt-polyfill.min.js"></script>
+  <!-- XSLT ポリフィル: Chrome 158+ で XSLTProcessor が削除されたため、無い場合だけ遅延読み込みして補う -->
   <script>
-    // XSLTProcessor を使う前に呼ぶ。ポリフィル (WASM) の準備完了を待つ。ネイティブ対応ブラウザでは何もしない。
-    async function ensureXslt() {
-      if (typeof window.xsltPolyfillReady === 'function') await window.xsltPolyfillReady();
+    // XSLTProcessor を使う前に await する。ネイティブ対応ブラウザでは何も読み込まない。
+    // 未対応なら vendor 同梱のポリフィル (WASM, 約1.4MB) を初回だけ読み込み、準備完了を待つ。
+    let xsltReadyPromise = null;
+    function ensureXslt() {
+      if (typeof window.XSLTProcessor !== 'undefined') return Promise.resolve();
+      if (xsltReadyPromise) return xsltReadyPromise;
+      xsltReadyPromise = (async () => {
+        window.xsltUsePolyfillOnlyIfNeeded = true;
+        window.xsltDontAutoloadXmlDocs = true;
+        await new Promise((resolve, reject) => {
+          const s = document.createElement('script');
+          s.src = '../../vendor/xslt-polyfill/xslt-polyfill.min.js';
+          s.onload = resolve;
+          s.onerror = () => reject(new Error('script load failed'));
+          document.head.appendChild(s);
+        });
+        if (typeof window.xsltPolyfillReady === 'function') await window.xsltPolyfillReady();
+        if (typeof window.XSLTProcessor === 'undefined') throw new Error('polyfill not installed');
+      })().catch(e => {
+        xsltReadyPromise = null; // 次回また試せるように
+        throw new Error('XSLT エンジンの読み込みに失敗しました。ページを再読み込みして、もう一度お試しください (' + (e && e.message || e) + ')');
+      });
+      return xsltReadyPromise;
     }
   </script>
   <script src="../shared.js"></script>
