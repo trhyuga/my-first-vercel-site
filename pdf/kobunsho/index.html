@@ -229,6 +229,15 @@
   <!-- JSZip — ZIP 解凍用 / html2pdf — 自動ダウンロード時の PDF 生成 -->
   <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/html2pdf.js@0.10.1/dist/html2pdf.bundle.min.js"></script>
+  <!-- XSLT ポリフィル: Chrome 158+ で XSLTProcessor が削除されたため、無い場合だけ読み込んで補う -->
+  <script>window.xsltUsePolyfillOnlyIfNeeded = true; window.xsltDontAutoloadXmlDocs = true;</script>
+  <script src="../../vendor/xslt-polyfill/xslt-polyfill.min.js"></script>
+  <script>
+    // XSLTProcessor を使う前に呼ぶ。ポリフィル (WASM) の準備完了を待つ。ネイティブ対応ブラウザでは何もしない。
+    async function ensureXslt() {
+      if (typeof window.xsltPolyfillReady === 'function') await window.xsltPolyfillReady();
+    }
+  </script>
   <script src="../shared.js"></script>
   <script>
     /* ===========================================================
@@ -374,7 +383,7 @@
     // 自前の @page (A4 portrait, 8mm margin) を流し込むので、Edge の
     // print engine が親側 CSS の position:absolute / visibility:hidden を
     // 誤解釈してコンテンツを縮小する事故を回避できる。
-    function printActiveDocument() {
+    async function printActiveDocument() {
       const xmls = files.filter(f => f.kind === 'xml');
       if (xmls.length === 0) return;
       const xmlEntry = xmls[activeDocIdx] || xmls[0];
@@ -385,6 +394,7 @@
       }
       let buildResult;
       try {
+        await ensureXslt();
         buildResult = buildStandaloneHtml(xmlEntry.text, xslEntry.text, xmlEntry);
       } catch (e) {
         showError(msg, '印刷用 HTML の生成に失敗: ' + (e.message || e));
@@ -467,6 +477,7 @@
     function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
     async function renderXmlAsPdfFile(xmlEntry, xslEntry) {
+      await ensureXslt();
       const { html, filename } = buildStandaloneHtml(xmlEntry.text, xslEntry.text, xmlEntry);
       // 一時 iframe に印刷用 HTML を流し込み、html2canvas で描画 → jsPDF で
       // A4 PDF を組み立て、blob として取り出して anchor で download。
@@ -983,12 +994,12 @@
           + `</div>`;
         return;
       }
-      try {
+      ensureXslt().then(() => {
         const host = applyXslt(xmlEntry.text, xslEntry.text);
         previewPane.appendChild(host);
-      } catch (e) {
+      }).catch(e => {
         previewPane.innerHTML = `<div class="empty-state" style="color:#b91c1c;">変換失敗: ${escapeHtml(e.message || String(e))}</div>`;
-      }
+      });
     }
 
     function refreshUI() {

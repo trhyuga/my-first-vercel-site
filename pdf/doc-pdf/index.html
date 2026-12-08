@@ -389,6 +389,15 @@
   <script>window.docxPreview = window.docx;</script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.min.js"></script>
+  <!-- XSLT ポリフィル: Chrome 158+ で XSLTProcessor が削除されたため、無い場合だけ読み込んで補う -->
+  <script>window.xsltUsePolyfillOnlyIfNeeded = true; window.xsltDontAutoloadXmlDocs = true;</script>
+  <script src="../../vendor/xslt-polyfill/xslt-polyfill.min.js"></script>
+  <script>
+    // XSLTProcessor を使う前に呼ぶ。ポリフィル (WASM) の準備完了を待つ。ネイティブ対応ブラウザでは何もしない。
+    async function ensureXslt() {
+      if (typeof window.xsltPolyfillReady === 'function') await window.xsltPolyfillReady();
+    }
+  </script>
   <script src="../shared.js"></script>
   <script>
     const { fmtSize, download, safeFilename, bindDropzone, showError, clearBox, setupPdfJs } = PDFApp;
@@ -1047,6 +1056,7 @@
 
       if (finalXslText) {
         try {
+          await ensureXslt();
           const wrap = applyXsltText(raw, finalXslText);
           previewHost.innerHTML = '';
           // どの XSL が適用されたかを画面でだけ告知 (印刷時は非表示)
